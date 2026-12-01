@@ -190,6 +190,13 @@ const PlayerStatusBridge = ({
   onTrackIndexChange: (index: number) => void;
 }) => {
   const status = useAudioPlaylistStatus(playlist);
+  const lastReportedTrackIndexRef = useRef<number | null>(null);
+
+  const reportTrackIndexChange = useCallback((index: number) => {
+    if (lastReportedTrackIndexRef.current === index) return;
+    lastReportedTrackIndexRef.current = index;
+    onTrackIndexChange(index);
+  }, [onTrackIndexChange]);
 
   useEffect(() => {
     const nextStatus = {
@@ -202,12 +209,18 @@ const PlayerStatusBridge = ({
     onStatus(nextStatus);
   }, [onStatus, status]);
 
+  // trackChanged is the immediate signal. Reconcile from playlist status too,
+  // so a missed native event cannot leave the UI and lock-screen metadata stale.
+  useEffect(() => {
+    reportTrackIndexChange(status.currentIndex);
+  }, [reportTrackIndexChange, status.currentIndex]);
+
   useEffect(() => {
     const subscription = playlist.addListener('trackChanged', ({ currentIndex }) => {
-      onTrackIndexChange(currentIndex);
+      reportTrackIndexChange(currentIndex);
     });
     return () => subscription.remove();
-  }, [onTrackIndexChange, playlist]);
+  }, [playlist, reportTrackIndexChange]);
 
   return null;
 };
@@ -971,7 +984,10 @@ function AppContent() {
   const handlePlaylistTrackIndexChange = useCallback((index: number) => {
     const trackId = playlistTrackIdsRef.current[index];
     if (!trackId) return;
-    if (pendingPlaylistTrackIdRef.current && pendingPlaylistTrackIdRef.current !== trackId) return;
+
+    // Native currentIndex is the actual item AVQueuePlayer is playing. The
+    // pending id is only an expectation; rejecting a mismatch can strand the
+    // title, artwork, and lock-screen metadata on the previous track.
     pendingPlaylistTrackIdRef.current = null;
 
     const queueTrack = queueRef.current.find((track) => track.id === trackId);
