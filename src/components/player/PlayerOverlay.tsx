@@ -536,12 +536,14 @@ const PlayerOverlayView = ({
   const trackTransition = useSharedValue(1);
   const trackTransitionGeneration = useRef(0);
   const trackTransitionCommitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const trackTransitionFallbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previousLongPressTriggered = useRef(false);
   const nextLongPressTriggered = useRef(false);
   const onOpenRef = useRef(onOpen);
   const onCloseRef = useRef(onClose);
   const skipNextOpenAnimation = useRef(false);
   const [displayTrack, setDisplayTrack] = useState(track);
+  const displayTrackRef = useRef(track);
   const [trackActions, setTrackActions] = useState<{ track: Track; anchor: SongMenuAnchor } | null>(null);
   const [trackTransitionSettling, setTrackTransitionSettling] = useState(false);
   const trackTransitionSettlingRef = useRef(false);
@@ -682,6 +684,7 @@ const PlayerOverlayView = ({
     ) {
       setTrackedQueueView({ trackId: nextTrack.id, expanded: true });
     }
+    displayTrackRef.current = nextTrack;
     setDisplayTrack(nextTrack);
     updateTrackTransitionSettling(true);
     trackTransitionCommitTimer.current = setTimeout(() => {
@@ -690,7 +693,20 @@ const PlayerOverlayView = ({
     }, TRACK_DETAILS_OVERLAP_GAP);
   }, [setTrackedLyricsView, setTrackedQueueView, updateTrackTransitionSettling]);
 
+  const commitTrackChangeIfNeeded = useCallback((
+    nextTrack: Track,
+    generation: number,
+    previousTrackId: string,
+  ) => {
+    if (displayTrackRef.current.id === nextTrack.id) return;
+    commitTrackChange(nextTrack, generation, previousTrackId);
+  }, [commitTrackChange]);
+
   useLayoutEffect(() => {
+    if (trackTransitionFallbackTimer.current) {
+      clearTimeout(trackTransitionFallbackTimer.current);
+      trackTransitionFallbackTimer.current = null;
+    }
     if (displayTrack.id === track.id) {
       if (trackTransitionSettlingRef.current) return;
       if (trackTransitionCommitTimer.current) {
@@ -709,13 +725,20 @@ const PlayerOverlayView = ({
     trackTransition.value = withDelay(
       TRACK_DETAILS_OVERLAP_GAP,
       withTiming(1, { duration: TRACK_DETAILS_FADE_DURATION * 2, easing: TRACK_DETAILS_FADE_EASING }, (finished) => {
-        if (finished) scheduleOnRN(commitTrackChange, track, generation, displayTrack.id);
+        if (finished) scheduleOnRN(commitTrackChangeIfNeeded, track, generation, displayTrack.id);
       }),
     );
-  }, [commitTrackChange, displayTrack.id, track, trackTransition, updateTrackTransitionSettling]);
+    // Keep the crossfade, but don't let a dropped animation callback strand
+    // the title or artwork on the previous track.
+    trackTransitionFallbackTimer.current = setTimeout(() => {
+      trackTransitionFallbackTimer.current = null;
+      commitTrackChangeIfNeeded(track, generation, displayTrack.id);
+    }, TRACK_DETAILS_OVERLAP_GAP + TRACK_DETAILS_FADE_DURATION * 2 + 250);
+  }, [commitTrackChangeIfNeeded, displayTrack.id, track, trackTransition, updateTrackTransitionSettling]);
 
   useEffect(() => () => {
     if (trackTransitionCommitTimer.current) clearTimeout(trackTransitionCommitTimer.current);
+    if (trackTransitionFallbackTimer.current) clearTimeout(trackTransitionFallbackTimer.current);
   }, []);
 
   useEffect(() => {
