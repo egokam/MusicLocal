@@ -17,7 +17,6 @@ import { PlayerOverlay } from './src/components/player/PlayerOverlay';
 import { publishPlayerPlaybackStatus, type PlayerPlaybackStatus } from './src/services/PlayerStatusStore';
 import { LibrarySelectionBarContext, PlaybackContext, RadioPlaybackStatusContext, type LibrarySelectionBarState } from './src/contexts/PlaybackContext';
 import { AppearanceThemeProvider, useAppearanceTheme } from './src/contexts/AppearanceThemeContext';
-import { systemMediaControls } from './src/native/SystemMediaControls';
 import { NowPlayingWidgetService } from './src/services/NowPlayingWidgetService';
 import { AndroidUpdatePrompt } from './src/components/updates/AndroidUpdatePrompt';
 import { AUDIO_MIXES, AudiusCatalogService, type AudiusMixId } from './src/services/AudiusCatalogService';
@@ -201,8 +200,14 @@ const PlayerStatusBridge = ({
     };
     publishPlayerPlaybackStatus(nextStatus);
     onStatus(nextStatus);
-    onTrackIndexChange(status.currentIndex);
-  }, [onStatus, onTrackIndexChange, status]);
+  }, [onStatus, status]);
+
+  useEffect(() => {
+    const subscription = playlist.addListener('trackChanged', ({ currentIndex }) => {
+      onTrackIndexChange(currentIndex);
+    });
+    return () => subscription.remove();
+  }, [onTrackIndexChange, playlist]);
 
   return null;
 };
@@ -970,19 +975,15 @@ function AppContent() {
     pendingPlaylistTrackIdRef.current = null;
 
     const queueTrack = queueRef.current.find((track) => track.id === trackId);
-    if (!queueTrack || activeTrackRef.current?.id === trackId) return;
+    if (!queueTrack) return;
     const selectedTrack = downloadsRef.current.find((track) => track.id === trackId) ?? queueTrack;
-    activateTrack(selectedTrack);
+    if (activeTrackRef.current?.id !== trackId) activateTrack(selectedTrack);
     try {
-      player.setActiveForLockScreen(true, {
+      player.updateLockScreenMetadata({
         title: selectedTrack.title,
         artist: selectedTrack.artist,
         albumTitle: selectedTrack.provider === 'radio' ? 'Live Radio' : selectedTrack.album,
         ...(selectedTrack.artwork ? { artworkUrl: selectedTrack.artwork } : {}),
-      }, {
-        isLiveStream: selectedTrack.provider === 'radio',
-        showNextTrack: true,
-        showPreviousTrack: true,
       });
     } catch {
       // Metadata can be unavailable for some remote sources; keep queue playback running.
@@ -1236,21 +1237,6 @@ function AppContent() {
       if (!navigateNativeQueueToTrack(previousTrack, 'previous', true)) playSelectedTrack(previousTrack, currentQueue);
     }
   }, [navigateNativeQueueToTrack, playSelectedTrack, player]);
-
-  useEffect(() => {
-    const mediaControls = systemMediaControls;
-    if (!mediaControls) return;
-
-    const nextTrackSubscription = mediaControls.addListener('onNextTrackRequested', skipNext);
-    const previousTrackSubscription = mediaControls.addListener('onPreviousTrackRequested', skipPrevious);
-    mediaControls.setEnabled(true);
-
-    return () => {
-      nextTrackSubscription.remove();
-      previousTrackSubscription.remove();
-      mediaControls.setEnabled(false);
-    };
-  }, [skipNext, skipPrevious]);
 
   const seekTo = useCallback((seconds: number) => {
     void player.seekTo(Math.max(0, seconds));
