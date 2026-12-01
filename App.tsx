@@ -1790,7 +1790,8 @@ function AppContent() {
                     );
 
                     const active = focusedTab?.name === 'Library'
-                      && focusedLibraryScreen?.name === 'LrcSynchronizer';
+                      && (focusedLibraryScreen?.name === 'LrcSynchronizer'
+                        || focusedLibraryScreen?.name === 'LrcSyncEditor');
                     setIsLrcSynchronizerActive(active);
                   }}
                 >

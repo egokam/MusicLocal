@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ThemedSafeAreaView as SafeAreaView, ThemedScrollView as ScrollView, ThemedTouchableOpacity as TouchableOpacity, ThemedIcon as ThemedIonicons, ThemedActivityIndicator as ActivityIndicator, ThemedText as Text, ThemedTextInput as TextInput, ThemedView as View, useAppearanceTheme } from '../contexts/AppearanceThemeContext';
 import {
   Animated,
   Alert,
-  FlatList,
   Image,
-  LayoutAnimation,
+  Keyboard,
   KeyboardAvoidingView,
+  LayoutAnimation,
   Modal,
   PanResponder,
   Platform,
+  StyleSheet,
   type ScrollViewInstance,
+  type SectionList as NativeSectionList,
   type ViewInstance,
   useWindowDimensions,
 } from 'react-native';
@@ -21,6 +23,7 @@ import { parseBuffer } from 'music-metadata';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GlassSurface } from '../../glass';
 import { usePlaybackActions } from '../contexts/PlaybackContext';
+import { AlphabetIndex } from '../components/songs/AlphabetIndex';
 import { SongsHeader } from '../components/songs/SongsHeader';
 import { TrackListSkeleton } from '../components/Skeleton';
 import { Id3SynchronizedLyricsService, readEmbeddedMp3Lyrics } from '../services/Id3SynchronizedLyricsService';
@@ -48,6 +51,63 @@ type TimedLyricLine = {
 };
 
 type LyricsLineLayout = { y: number; height: number };
+type LrcLibraryHeaderProps = {
+  search: string;
+  onChangeSearch: (value: string) => void;
+  trackCount: number;
+};
+
+const LrcLibraryHeader = memo(function LrcLibraryHeader({ search, onChangeSearch, trackCount }: LrcLibraryHeaderProps) {
+  const { colors, isDark } = useAppearanceTheme();
+
+  return (
+    <View style={{ paddingHorizontal: 20, paddingTop: 74, paddingBottom: 14 }}>
+      <Text style={{ color: colors.secondaryText, fontSize: 15, lineHeight: 22, marginBottom: 20 }}>
+        Choose an MP3 from your library to view and synchronize its lyrics.
+      </Text>
+      <View
+        style={{
+          minHeight: 50,
+          paddingHorizontal: 15,
+          borderRadius: 25,
+          backgroundColor: colors.surface,
+          borderWidth: isDark ? 0 : 1,
+          borderColor: colors.separator,
+          flexDirection: 'row',
+          alignItems: 'center',
+        }}
+      >
+        <ThemedIonicons name="search" size={21} color={colors.secondaryText} />
+        <TextInput
+          value={search}
+          onChangeText={onChangeSearch}
+          placeholder="Search songs, artists, albums"
+          placeholderTextColor={colors.secondaryText}
+          accessibilityLabel="Search local MP3 tracks"
+          returnKeyType="search"
+          autoCorrect={false}
+          autoCapitalize="none"
+          style={{ flex: 1, marginLeft: 11, paddingVertical: 12, color: colors.text, fontSize: 16 }}
+        />
+        {search.length > 0 ? (
+          <TouchableOpacity
+            onPress={() => onChangeSearch('')}
+            accessibilityRole="button"
+            accessibilityLabel="Clear track search"
+            hitSlop={8}
+            style={{ padding: 4 }}
+          >
+            <ThemedIonicons name="close-circle" size={19} color={colors.secondaryText} />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+      <Text style={{ color: colors.secondaryText, fontSize: 12, lineHeight: 17, marginTop: 11 }}>
+        {trackCount} local MP3 {trackCount === 1 ? 'track' : 'tracks'}
+      </Text>
+    </View>
+  );
+});
+
 type LyricsLineDrag = {
   lineId: string;
   initialCenterY: number;
@@ -259,25 +319,31 @@ const readLyricsSidecars = async (track: Track, audioFile: File): Promise<LyricS
 const parseLyrics = (lyrics: string): TimedLyricLine[] => splitLyricText(lyrics)
   .map((text, index) => ({ id: `${index}-${text}`, text, timeMs: null }));
 
-export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
+type LrcTrackSection = { title: string; data: Track[] };
+
+const trackCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+const normalizeTrackSearch = (value: string) => value.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase();
+const getTrackSectionTitle = (value: string) => {
+  const firstCharacter = Array.from(value.normalize('NFKC').trim())
+    .find((character) => !/[\p{M}\p{Cf}]/u.test(character));
+  return firstCharacter && /\p{L}/u.test(firstCharacter) ? firstCharacter.toLocaleUpperCase() : '#';
+};
+
+export const LrcSynchronizerEditorScreen = ({ onBack, track }: { onBack: () => void; track?: Track }) => {
   const { colors, isDark } = useAppearanceTheme();
   const primaryButtonBackground = isDark ? '#FA243C' : '#FCE9EC';
   const primaryButtonForeground = isDark ? '#FFFFFF' : colors.accent;
   const secondaryButtonBackground = isDark ? '#2A2024' : '#FCE9EC';
   const transportButtonBackground = isDark ? '#303034' : '#E5E5EA';
   const transportButtonForeground = isDark ? '#FFFFFF' : colors.text;
-  const { downloadedTracks, isLoadingTracks, apiInitializing, saveSynchronizedTrack, updateTrack } = usePlaybackActions();
+  const { saveSynchronizedTrack, updateTrack } = usePlaybackActions();
   const scrollY = useMemo(() => new Animated.Value(0), []);
   const player = useAudioPlayer(null, { updateInterval: 200 });
   const playerStatus = useAudioPlayerStatus(player);
   const insets = useSafeAreaInsets();
-  const { height: windowHeight } = useWindowDimensions();
   const playerStatusRef = useRef(playerStatus);
-  const pickerWindowHeight = useRef(windowHeight);
   const topInsetCompensation = Math.max(0, insets.top - 24);
   const [selectedMp3, setSelectedMp3] = useState<ImportedMp3 | null>(null);
-  const [trackPickerVisible, setTrackPickerVisible] = useState(false);
-  const [librarySearch, setLibrarySearch] = useState('');
   const [lyricLines, setLyricLines] = useState<TimedLyricLine[]>([]);
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
@@ -291,11 +357,11 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
   const [pasteModalVisible, setPasteModalVisible] = useState(false);
   const [pastedLyrics, setPastedLyrics] = useState('');
   const [lineEditor, setLineEditor] = useState<{ lineId: string | null; text: string } | null>(null);
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const [draggingLineId, setDraggingLineId] = useState<string | null>(null);
   const [lyricDragResponders, setLyricDragResponders] = useState(
     () => new Map<string, ReturnType<typeof PanResponder.create>>(),
   );
-  const trackPickerTranslateY = useMemo(() => new Animated.Value(0), []);
   const pauseToastOpacity = useMemo(() => new Animated.Value(0), []);
   const lyricDragTranslationY = useMemo(() => new Animated.Value(0), []);
   const saveChoiceDialogOpen = useRef(false);
@@ -322,65 +388,7 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
     durationMs: number;
     uri: string;
   } | null>(null);
-  const isDismissingTrackPicker = useRef(false);
-  const availableMp3Tracks = useMemo(() => downloadedTracks.filter((track) => {
-    if (!track.localUri) return false;
-    const path = track.localUri.toLowerCase().split(/[?#]/, 1)[0];
-    const extensionFromUri = path.match(/\.([^.\\/]+)$/)?.[1];
-    const extension = extensionFromUri ?? track.fileExtension?.toLowerCase().replace(/^\./, '');
-    return extension === 'mp3';
-  }), [downloadedTracks]);
-  const filteredMp3Tracks = useMemo(() => {
-    const query = librarySearch.trim().toLocaleLowerCase();
-    if (!query) return availableMp3Tracks;
-    return availableMp3Tracks.filter((track) => (
-      `${track.title} ${track.artist} ${track.album}`.toLocaleLowerCase().includes(query)
-    ));
-  }, [availableMp3Tracks, librarySearch]);
-  const dismissTrackPicker = useCallback(() => {
-    if (isDismissingTrackPicker.current) return;
-    isDismissingTrackPicker.current = true;
-    Animated.timing(trackPickerTranslateY, {
-      toValue: pickerWindowHeight.current,
-      duration: 220,
-      useNativeDriver: true,
-    }).start(({ finished }) => {
-      if (!finished) return;
-      setTrackPickerVisible(false);
-      isDismissingTrackPicker.current = false;
-    });
-  }, [trackPickerTranslateY]);
-  // Gesture callbacks access the animation ref only after the responder receives a touch.
-  // eslint-disable-next-line react-hooks/refs
-  const trackPickerHandlePanResponder = useMemo(() => PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onPanResponderGrant: () => trackPickerTranslateY.stopAnimation(),
-    onPanResponderMove: (_event, gesture) => {
-      if (gesture.dy > 0) trackPickerTranslateY.setValue(gesture.dy);
-    },
-    onPanResponderRelease: (_event, gesture) => {
-      if (gesture.dy > 110 || (gesture.dy > 45 && gesture.vy > 0.85)) {
-        dismissTrackPicker();
-      } else {
-        Animated.spring(trackPickerTranslateY, {
-          toValue: 0,
-          damping: 28,
-          stiffness: 260,
-          mass: 0.8,
-          useNativeDriver: true,
-        }).start();
-      }
-    },
-    onPanResponderTerminate: () => {
-      Animated.spring(trackPickerTranslateY, {
-        toValue: 0,
-        damping: 28,
-        stiffness: 260,
-        mass: 0.8,
-        useNativeDriver: true,
-      }).start();
-    },
-  }), [dismissTrackPicker, trackPickerTranslateY]);
+  const requestedTrackId = useRef<string | null>(null);
   const titleOffset = scrollY.interpolate({
     inputRange: [0, 22, 72, 204],
     outputRange: [22, 0, 0, -132],
@@ -393,10 +401,6 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
   });
 
   useEffect(() => {
-    pickerWindowHeight.current = windowHeight;
-  }, [windowHeight]);
-
-  useEffect(() => {
     const scrollListener = scrollY.addListener(({ value }) => {
       syncScrollOffset.current = value;
     });
@@ -404,17 +408,13 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
   }, [scrollY]);
 
   useEffect(() => {
-    if (!trackPickerVisible) return;
-    isDismissingTrackPicker.current = false;
-    trackPickerTranslateY.setValue(pickerWindowHeight.current);
-    Animated.spring(trackPickerTranslateY, {
-      toValue: 0,
-      damping: 30,
-      stiffness: 250,
-      mass: 0.85,
-      useNativeDriver: true,
-    }).start();
-  }, [trackPickerTranslateY, trackPickerVisible]);
+    const showSubscription = Keyboard.addListener('keyboardDidShow', () => setIsKeyboardVisible(true));
+    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => setIsKeyboardVisible(false));
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+  }, []);
 
   useEffect(() => {
     playerStatusRef.current = playerStatus;
@@ -443,8 +443,11 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
     setSelectedLineId(lines.find((line) => line.text.trim())?.id ?? null);
   }, []);
 
-  const chooseLibraryTrack = async (track: Track) => {
+  const chooseLibraryTrack = useCallback(async (track: Track) => {
     setImportError(null);
+    setSelectedMp3(null);
+    loadLyrics(null);
+    player.pause();
     setIsImporting(true);
     try {
       if (!track.localUri) throw new Error('This track is not stored on this device.');
@@ -481,7 +484,10 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
             { cancelable: false },
           );
         });
-        if (!source) return;
+        if (!source) {
+          onBack();
+          return;
+        }
       }
 
       let libraryTrack = track;
@@ -531,7 +537,6 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
       await player.seekTo(0);
       setSelectedMp3(imported);
       loadLyrics(editorLyrics);
-      dismissTrackPicker();
       setPlaybackError(null);
       setSaveError(null);
       setPastedLyrics('');
@@ -540,7 +545,13 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
     } finally {
       setIsImporting(false);
     }
-  };
+  }, [loadLyrics, onBack, player, updateTrack]);
+
+  useEffect(() => {
+    if (!track || requestedTrackId.current === track.id) return;
+    requestedTrackId.current = track.id;
+    void chooseLibraryTrack(track);
+  }, [chooseLibraryTrack, track]);
 
   const applyPastedLyrics = () => {
     if (!selectedMp3 || !pastedLyrics.trim()) return;
@@ -1133,7 +1144,7 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
   };
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#000000' }} edges={['top']}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={['top']}>
       <View ref={syncViewportRef} style={{ flex: 1, marginTop: -topInsetCompensation }}>
         <Animated.ScrollView
           ref={syncScrollRef}
@@ -1162,69 +1173,37 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
           keyboardShouldPersistTaps="handled"
         >
           <View style={{ paddingHorizontal: 20, paddingTop: 74 }}>
-            <Text style={{ color: '#A1A1A6', fontSize: 15, lineHeight: 21, marginBottom: 22 }}>
-              Choose an MP3 from your Musiqapp library to view and synchronize its lyrics.
-            </Text>
-
-            <TouchableOpacity
-              onPress={() => {
-                setImportError(null);
-                setTrackPickerVisible(true);
-              }}
-              disabled={isImporting}
-              accessibilityRole="button"
-              accessibilityLabel={selectedMp3 ? 'Choose another track from your library' : 'Choose a track from your library'}
-              style={{
-                minHeight: 58,
-                paddingHorizontal: 18,
-                borderRadius: 18,
-                backgroundColor: primaryButtonBackground,
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 10,
-                opacity: isImporting ? 0.7 : 1,
-              }}
-            >
-              {isImporting ? (
-                <ActivityIndicator color={primaryButtonForeground} />
-              ) : (
-                <ThemedIonicons name="musical-notes-outline" size={21} color={primaryButtonForeground} />
-              )}
-              <Text style={{ color: primaryButtonForeground, fontSize: 16, fontWeight: '700' }}>
-                {isImporting ? 'Reading track…' : selectedMp3 ? 'Choose another track' : 'Browse your library'}
-              </Text>
-            </TouchableOpacity>
-
-            {!selectedMp3 && !isLoadingTracks && !apiInitializing && availableMp3Tracks.length === 0 ? (
-              <Text style={{ color: '#8E8E93', fontSize: 13, lineHeight: 19, marginTop: 12, textAlign: 'center' }}>
-                No local MP3 tracks are available. Add or download an MP3 to your library first.
-              </Text>
-            ) : null}
-
-            {importError ? (
-              <View
-                accessibilityRole="alert"
-                style={{
-                  marginTop: 14,
-                  padding: 14,
-                  borderRadius: 14,
-                  backgroundColor: 'rgba(250,82,101,0.12)',
-                  borderWidth: 1,
-                  borderColor: 'rgba(250,82,101,0.30)',
-                  flexDirection: 'row',
-                  alignItems: 'flex-start',
-                }}
-              >
-                <ThemedIonicons name="alert-circle-outline" size={19} color="#FA5265" />
-                <Text style={{ flex: 1, color: '#FA7A89', fontSize: 13, lineHeight: 19, marginLeft: 9 }}>
-                  {importError}
+            {!selectedMp3 ? (
+              <View style={{ padding: 22, borderRadius: 20, backgroundColor: colors.surface, alignItems: 'center' }}>
+                {isImporting ? (
+                  <ActivityIndicator color={colors.accent} />
+                ) : (
+                  <ThemedIonicons name={importError ? 'alert-circle-outline' : 'musical-notes-outline'} size={30} color={importError ? colors.accent : colors.secondaryText} />
+                )}
+                <Text style={{ color: colors.text, fontSize: 17, fontWeight: '700', textAlign: 'center', marginTop: 12 }}>
+                  {isImporting ? 'Preparing this track…' : importError ? 'This track could not be opened' : 'Track unavailable'}
                 </Text>
+                {importError ? (
+                  <Text accessibilityRole="alert" style={{ color: colors.secondaryText, fontSize: 14, lineHeight: 20, textAlign: 'center', marginTop: 7 }}>
+                    {importError}
+                  </Text>
+                ) : null}
+                {!isImporting ? (
+                  <TouchableOpacity
+                    onPress={onBack}
+                    accessibilityRole="button"
+                    accessibilityLabel="Return to the track library"
+                    style={{ minHeight: 48, marginTop: 18, paddingHorizontal: 22, borderRadius: 24, backgroundColor: isDark ? '#2A2024' : '#FCE9EC', alignItems: 'center', justifyContent: 'center' }}
+                  >
+                    <Text style={{ color: colors.accent, fontSize: 15, fontWeight: '700' }}>Back to library</Text>
+                  </TouchableOpacity>
+                ) : null}
               </View>
             ) : null}
 
             {selectedMp3 ? (
               <View style={{ marginTop: 28 }}>
+                <Text style={{ color: colors.text, fontSize: 20, fontWeight: '700', marginBottom: 12 }}>Audio</Text>
                 <View
                   style={{
                     minHeight: 88,
@@ -1240,7 +1219,7 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
                       width: 52,
                       height: 52,
                       borderRadius: 14,
-                      backgroundColor: '#382027',
+                      backgroundColor: isDark ? '#382027' : '#FCE9EC',
                       alignItems: 'center',
                       justifyContent: 'center',
                     }}
@@ -1263,9 +1242,9 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
                 {lyricLines.length > 0 ? (
                   <View style={{ marginTop: 27 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-                      <View>
+                      <View style={{ flex: 1, minWidth: 0, marginRight: 10 }}>
                         <Text style={{ color: colors.text, fontSize: 20, fontWeight: '700' }}>Lyrics</Text>
-                        <Text style={{ color: colors.secondaryText, fontSize: 12, marginTop: 3 }}>
+                        <Text numberOfLines={2} style={{ color: colors.secondaryText, fontSize: 12, marginTop: 3 }}>
                           {selectedMp3.hadSyncedLyrics
                             ? `From ${selectedMp3.lyricsSource === 'sidecar' ? 'LRC file' : 'MP3'} · previous timings cleared · `
                             : selectedMp3.lyricsSource === 'embedded'
@@ -1280,20 +1259,19 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
                         disabled={lyricLines.length === 0}
                         accessibilityRole="button"
                         accessibilityLabel="Delete all lyric lines"
+                        hitSlop={6}
                         style={{
-                          minHeight: 38,
-                          paddingHorizontal: 12,
-                          borderRadius: 19,
+                          width: 40,
+                          height: 40,
+                          flexShrink: 0,
+                          borderRadius: 20,
                           backgroundColor: isDark ? '#2A2024' : '#FCE9EC',
-                          flexDirection: 'row',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          gap: 6,
                           opacity: lyricLines.length > 0 ? 1 : 0.45,
                         }}
                       >
                         <ThemedIonicons name="trash-outline" size={16} color="#FA5265" />
-                        <Text style={{ color: '#FA5265', fontSize: 12, fontWeight: '700' }}>Delete all</Text>
                       </TouchableOpacity>
                     </View>
                     <View
@@ -1432,7 +1410,7 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
                         width: 58,
                         height: 58,
                         borderRadius: 29,
-                        backgroundColor: '#252126',
+                        backgroundColor: isDark ? '#252126' : '#FCE9EC',
                         alignItems: 'center',
                         justifyContent: 'center',
                       }}
@@ -1454,7 +1432,7 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
                           flex: 1,
                           paddingHorizontal: 12,
                           borderRadius: 22,
-                          backgroundColor: '#2A2024',
+                          backgroundColor: isDark ? '#2A2024' : '#FCE9EC',
                           flexDirection: 'row',
                           alignItems: 'center',
                           justifyContent: 'center',
@@ -1508,14 +1486,14 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
             transform: [{ translateY: titleOffset }],
           }}
         >
-          <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 20, backgroundColor: '#000000' }}>
+          <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 20, backgroundColor: colors.background }}>
             <Text
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.78}
               style={{ color: 'white', fontSize: 38, lineHeight: 46, fontWeight: '800' }}
             >
-              LRC Synchronizer
+              Sync lyrics
             </Text>
           </View>
         </Animated.View>
@@ -1820,199 +1798,45 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
       </View>
 
       <Modal
-        visible={trackPickerVisible}
-        transparent
-        animationType="none"
-        onRequestClose={dismissTrackPicker}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.55)' }}
-        >
-          <Animated.View
-            style={{
-              height: '88%',
-              paddingHorizontal: 20,
-              paddingTop: 22,
-              paddingBottom: Math.max(insets.bottom, 20),
-              borderTopLeftRadius: 24,
-              borderTopRightRadius: 24,
-              backgroundColor: colors.surface,
-              borderTopWidth: isDark ? 0 : 1,
-              borderTopColor: colors.separator,
-              transform: [{ translateY: trackPickerTranslateY }],
-            }}
-          >
-            <View>
-              <View
-                {...trackPickerHandlePanResponder.panHandlers}
-                accessibilityHint="Drag down to close the track library"
-                style={{ height: 44, alignItems: 'center', justifyContent: 'center' }}
-              >
-                <View
-                  style={{
-                    width: 38,
-                    height: 5,
-                    borderRadius: 3,
-                    backgroundColor: isDark ? '#636366' : '#C7C7CC',
-                  }}
-                />
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                <View>
-                  <Text style={{ color: colors.text, fontSize: 20, fontWeight: '700' }}>Choose a track</Text>
-                  <Text style={{ color: colors.secondaryText, fontSize: 12, marginTop: 4 }}>Local MP3s in your library</Text>
-                </View>
-                <TouchableOpacity
-                  onPress={dismissTrackPicker}
-                  accessibilityRole="button"
-                  accessibilityLabel="Close track library"
-                  style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: colors.raisedSurface, borderWidth: isDark ? 0 : 1, borderColor: colors.separator, alignItems: 'center', justifyContent: 'center' }}
-                >
-                  <ThemedIonicons name="close" size={21} color={colors.text} />
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            <View
-              style={{
-                minHeight: 50,
-                marginBottom: 12,
-                paddingHorizontal: 14,
-                borderRadius: 15,
-                backgroundColor: colors.raisedSurface,
-                borderWidth: isDark ? 0 : 1,
-                borderColor: colors.separator,
-                flexDirection: 'row',
-                alignItems: 'center',
-              }}
-            >
-              <ThemedIonicons name="search" size={19} color={colors.secondaryText} />
-              <TextInput
-                value={librarySearch}
-                onChangeText={setLibrarySearch}
-                placeholder="Search songs, artists, albums"
-                placeholderTextColor={colors.secondaryText}
-                accessibilityLabel="Search library tracks"
-                returnKeyType="search"
-                autoCorrect={false}
-                autoCapitalize="none"
-                style={{ flex: 1, marginLeft: 10, paddingVertical: 12, color: colors.text, fontSize: 15 }}
-              />
-              {librarySearch.length > 0 ? (
-                <TouchableOpacity
-                  onPress={() => setLibrarySearch('')}
-                  accessibilityRole="button"
-                  accessibilityLabel="Clear track search"
-                  style={{ padding: 5 }}
-                >
-                  <ThemedIonicons name="close-circle" size={19} color={colors.secondaryText} />
-                </TouchableOpacity>
-              ) : null}
-            </View>
-
-            {importError ? (
-              <Text accessibilityRole="alert" style={{ color: '#FA7A89', fontSize: 12, lineHeight: 17, marginBottom: 10 }}>
-                {importError}
-              </Text>
-            ) : null}
-
-            {isLoadingTracks || apiInitializing ? (
-              <View style={{ flex: 1 }}>
-                <TrackListSkeleton count={6} />
-              </View>
-            ) : availableMp3Tracks.length === 0 ? (
-              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 }}>
-                <ThemedIonicons name="musical-notes-outline" size={34} color="#FA5265" />
-                <Text style={{ color: colors.text, fontSize: 16, fontWeight: '700', marginTop: 12 }}>No local MP3 tracks</Text>
-                <Text style={{ color: colors.secondaryText, fontSize: 13, lineHeight: 19, textAlign: 'center', marginTop: 6 }}>
-                  Add or download an MP3 to your library before synchronizing its lyrics.
-                </Text>
-              </View>
-            ) : filteredMp3Tracks.length === 0 ? (
-              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-                <Text style={{ color: colors.secondaryText, fontSize: 14 }}>No tracks match “{librarySearch.trim()}”.</Text>
-              </View>
-            ) : (
-              <FlatList
-                data={filteredMp3Tracks}
-                style={{ flex: 1 }}
-                keyExtractor={(track) => track.id}
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={false}
-                initialNumToRender={12}
-                maxToRenderPerBatch={12}
-                windowSize={7}
-                ItemSeparatorComponent={() => <View style={{ height: 1, marginLeft: 68, backgroundColor: colors.separator }} />}
-                renderItem={({ item }) => (
-                  <TouchableOpacity
-                    onPress={() => void chooseLibraryTrack(item)}
-                    disabled={isImporting}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Select ${item.title} by ${item.artist}`}
-                    style={{ minHeight: 78, flexDirection: 'row', alignItems: 'center', opacity: isImporting ? 0.55 : 1 }}
-                  >
-                    {item.artwork ? (
-                      <Image source={{ uri: item.artwork }} style={{ width: 54, height: 54, borderRadius: 9, backgroundColor: colors.separator }} />
-                    ) : (
-                      <View style={{ width: 54, height: 54, borderRadius: 9, backgroundColor: isDark ? '#382027' : '#FCE9EC', alignItems: 'center', justifyContent: 'center' }}>
-                        <ThemedIonicons name="musical-note" size={21} color="#FA5265" />
-                      </View>
-                    )}
-                    <View style={{ flex: 1, minWidth: 0, marginLeft: 13 }}>
-                      <Text numberOfLines={1} style={{ color: colors.text, fontSize: 15, fontWeight: '700' }}>{item.title}</Text>
-                      <Text numberOfLines={1} style={{ color: colors.secondaryText, fontSize: 13, marginTop: 4 }}>
-                        {item.artist}{item.album ? ` · ${item.album}` : ''}
-                      </Text>
-                    </View>
-                    {selectedMp3?.uri === item.localUri ? <ThemedIonicons name="checkmark-circle" size={21} color="#FA5265" /> : null}
-                    {isImporting ? <ActivityIndicator size="small" color="#FA5265" style={{ marginLeft: 10 }} /> : null}
-                  </TouchableOpacity>
-                )}
-              />
-            )}
-          </Animated.View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      <Modal
         visible={lineEditor !== null}
         transparent
         animationType="slide"
         onRequestClose={() => setLineEditor(null)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.55)' }}
         >
           <View
             style={{
+              maxHeight: '100%',
+              flexShrink: 1,
               paddingHorizontal: 20,
               paddingTop: 22,
-              paddingBottom: Math.max(insets.bottom, 20),
+              paddingBottom: isKeyboardVisible ? 12 : Math.max(insets.bottom, 20),
               borderTopLeftRadius: 24,
               borderTopRightRadius: 24,
-              backgroundColor: '#1C1C1E',
+              backgroundColor: colors.surface,
             }}
           >
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-              <Text style={{ color: 'white', fontSize: 20, fontWeight: '700' }}>
+              <Text style={{ color: colors.text, fontSize: 20, fontWeight: '700' }}>
                 {lineEditor?.lineId ? 'Edit lyric line' : 'Add lyric line'}
               </Text>
               <TouchableOpacity
                 onPress={() => setLineEditor(null)}
                 accessibilityRole="button"
                 accessibilityLabel="Close line editor"
-                style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: '#303034', alignItems: 'center', justifyContent: 'center' }}
+                style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: colors.raisedSurface, alignItems: 'center', justifyContent: 'center' }}
               >
-                <ThemedIonicons name="close" size={21} color="white" />
+                <ThemedIonicons name="close" size={21} color={colors.text} />
               </TouchableOpacity>
             </View>
             <TextInput
               value={lineEditor?.text ?? ''}
               onChangeText={(text) => setLineEditor((current) => current ? { ...current, text } : current)}
               placeholder="Enter one lyric line"
-              placeholderTextColor="#8E8E93"
+              placeholderTextColor={colors.secondaryText}
               autoFocus
               returnKeyType="done"
               onSubmitEditing={saveEditedLine}
@@ -2020,8 +1844,8 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
                 minHeight: 52,
                 paddingHorizontal: 15,
                 borderRadius: 15,
-                backgroundColor: '#111113',
-                color: 'white',
+                backgroundColor: isDark ? '#111113' : colors.raisedSurface,
+                color: colors.text,
                 fontSize: 16,
               }}
             />
@@ -2033,13 +1857,13 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
                 minHeight: 50,
                 marginTop: 16,
                 borderRadius: 16,
-                backgroundColor: '#FA243C',
+                backgroundColor: colors.accent,
                 alignItems: 'center',
                 justifyContent: 'center',
                 opacity: lineEditor?.text.trim() ? 1 : 0.5,
               }}
             >
-              <Text style={{ color: 'white', fontSize: 16, fontWeight: '700' }}>
+              <Text style={{ color: '#FFFFFF', fontSize: 16, fontWeight: '700' }}>
                 {lineEditor?.lineId ? 'Save line' : 'Add line'}
               </Text>
             </TouchableOpacity>
@@ -2054,47 +1878,53 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
         onRequestClose={() => setPasteModalVisible(false)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.55)' }}
         >
           <View
             style={{
-              maxHeight: '85%',
+              maxHeight: '100%',
+              flexShrink: 1,
               paddingHorizontal: 20,
               paddingTop: 22,
-              paddingBottom: Math.max(insets.bottom, 20),
+              paddingBottom: isKeyboardVisible ? 12 : Math.max(insets.bottom, 20),
               borderTopLeftRadius: 24,
               borderTopRightRadius: 24,
-              backgroundColor: '#1C1C1E',
+              backgroundColor: colors.surface,
             }}
           >
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-              <Text style={{ color: 'white', fontSize: 20, fontWeight: '700' }}>Paste lyrics</Text>
+              <Text style={{ color: colors.text, fontSize: 20, fontWeight: '700' }}>Paste lyrics</Text>
               <TouchableOpacity
                 onPress={() => setPasteModalVisible(false)}
                 accessibilityRole="button"
                 accessibilityLabel="Close paste lyrics"
-                style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: '#303034', alignItems: 'center', justifyContent: 'center' }}
+                style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: colors.raisedSurface, alignItems: 'center', justifyContent: 'center' }}
               >
-                <ThemedIonicons name="close" size={21} color="white" />
+                <ThemedIonicons name="close" size={21} color={colors.text} />
               </TouchableOpacity>
             </View>
-            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            <ScrollView
+              style={{ flexShrink: 1 }}
+              contentContainerStyle={{ flexGrow: 1 }}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
               <TextInput
                 value={pastedLyrics}
                 onChangeText={setPastedLyrics}
                 placeholder="Paste or type the lyrics here"
-                placeholderTextColor="#8E8E93"
+                placeholderTextColor={colors.secondaryText}
                 multiline
                 textAlignVertical="top"
                 autoCapitalize="sentences"
                 style={{
-                  minHeight: 220,
-                  maxHeight: 400,
+                  minHeight: 132,
+                  maxHeight: 340,
                   padding: 15,
                   borderRadius: 15,
-                  backgroundColor: '#111113',
-                  color: 'white',
+                  backgroundColor: isDark ? '#111113' : colors.raisedSurface,
+                  color: colors.text,
                   fontSize: 16,
                   lineHeight: 23,
                 }}
@@ -2108,17 +1938,246 @@ export const LrcSynchronizerScreen = ({ onBack }: { onBack: () => void }) => {
                 minHeight: 50,
                 marginTop: 16,
                 borderRadius: 16,
-                backgroundColor: '#FA243C',
+                backgroundColor: colors.accent,
                 alignItems: 'center',
                 justifyContent: 'center',
                 opacity: pastedLyrics.trim() ? 1 : 0.5,
               }}
             >
-              <Text style={{ color: 'white', fontSize: 16, fontWeight: '700' }}>Use these lyrics</Text>
+              <Text style={{ color: '#FFFFFF', fontSize: 16, fontWeight: '700' }}>Use these lyrics</Text>
             </TouchableOpacity>
           </View>
         </KeyboardAvoidingView>
       </Modal>
+    </SafeAreaView>
+  );
+};
+
+export const LrcSynchronizerScreen = ({
+  onBack,
+  onSelectTrack,
+}: {
+  onBack: () => void;
+  onSelectTrack: (track: Track) => void;
+}) => {
+  const { colors, isDark } = useAppearanceTheme();
+  const { downloadedTracks, isLoadingTracks, apiInitializing } = usePlaybackActions();
+  const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
+  const scrollY = useMemo(() => new Animated.Value(0), []);
+  const listRef = useRef<NativeSectionList<Track, LrcTrackSection> | null>(null);
+  const pendingLetterSection = useRef<number | null>(null);
+  const letterScrollRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [search, setSearch] = useState('');
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const topInsetCompensation = Math.max(0, insets.top - 24);
+
+  const availableTracks = useMemo(() => downloadedTracks.filter((track) => {
+    if (!track.localUri) return false;
+    const path = track.localUri.toLowerCase().split(/[?#]/, 1)[0];
+    const extensionFromUri = path.match(/\.([^.\\/]+)$/)?.[1];
+    const extension = extensionFromUri ?? track.fileExtension?.toLowerCase().replace(/^\./, '');
+    return extension === 'mp3';
+  }), [downloadedTracks]);
+
+  const sections = useMemo(() => {
+    const normalizedQuery = normalizeTrackSearch(search.trim());
+    const filteredTracks = availableTracks.filter((track) => (
+      normalizeTrackSearch(`${track.title} ${track.artist} ${track.album}`).includes(normalizedQuery)
+    ));
+
+    filteredTracks.sort((first, second) => {
+      const firstSection = getTrackSectionTitle(first.title);
+      const secondSection = getTrackSectionTitle(second.title);
+      if (firstSection === '#' && secondSection !== '#') return 1;
+      if (firstSection !== '#' && secondSection === '#') return -1;
+      return trackCollator.compare(firstSection, secondSection)
+        || trackCollator.compare(first.title, second.title)
+        || trackCollator.compare(first.artist, second.artist);
+    });
+
+    const groups = new Map<string, Track[]>();
+    filteredTracks.forEach((track) => {
+      const title = getTrackSectionTitle(track.title);
+      const sectionTracks = groups.get(title);
+      if (sectionTracks) sectionTracks.push(track);
+      else groups.set(title, [track]);
+    });
+    return Array.from(groups, ([title, data]) => ({ title, data }));
+  }, [availableTracks, search]);
+
+  useEffect(() => {
+    pendingLetterSection.current = null;
+    if (letterScrollRetry.current) {
+      clearTimeout(letterScrollRetry.current);
+      letterScrollRetry.current = null;
+    }
+  }, [sections]);
+
+  useEffect(() => {
+    const showSubscription = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
+    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => setKeyboardVisible(false));
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+      if (letterScrollRetry.current) clearTimeout(letterScrollRetry.current);
+    };
+  }, []);
+
+  const jumpToLetter = (letter: string) => {
+    if (sections.length === 0) return;
+    const exactSection = sections.findIndex((section) => section.title === letter);
+    const nextSection = sections.findIndex((section) => section.title >= letter);
+    const sectionIndex = exactSection >= 0
+      ? exactSection
+      : nextSection >= 0 ? nextSection : sections.length - 1;
+    pendingLetterSection.current = sectionIndex;
+    listRef.current?.scrollToLocation({ sectionIndex, itemIndex: 0, animated: true, viewPosition: 0 });
+  };
+
+  const recoverLetterScroll = ({ index, averageItemLength }: {
+    index: number;
+    highestMeasuredFrameIndex: number;
+    averageItemLength: number;
+  }) => {
+    const list = listRef.current;
+    const sectionIndex = pendingLetterSection.current;
+    if (!list || sectionIndex === null) return;
+    if (averageItemLength > 0) {
+      list.getScrollResponder()?.scrollTo({ y: Math.max(0, index * averageItemLength), animated: false });
+    }
+    if (letterScrollRetry.current) clearTimeout(letterScrollRetry.current);
+    letterScrollRetry.current = setTimeout(() => {
+      listRef.current?.scrollToLocation({ sectionIndex, itemIndex: 0, animated: false, viewPosition: 0 });
+      pendingLetterSection.current = null;
+    }, 90);
+  };
+
+  const topFadeOpacity = scrollY.interpolate({
+    inputRange: [0, 10, 26],
+    outputRange: [0, 0.75, 1],
+    extrapolate: 'clamp',
+  });
+  const titleOffset = scrollY.interpolate({
+    inputRange: [0, 22, 72, 204],
+    outputRange: [22, 0, 0, -132],
+    extrapolate: 'clamp',
+  });
+
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={['top']}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={0}
+        style={{ flex: 1 }}
+      >
+        <View style={{ flex: 1, marginTop: -topInsetCompensation }}>
+          <Animated.SectionList
+            ref={listRef}
+            sections={sections}
+            keyExtractor={(track) => track.id}
+            renderItem={({ item }) => (
+              <TouchableOpacity
+                onPress={() => {
+                  Keyboard.dismiss();
+                  onSelectTrack(item);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`Synchronize ${item.title} by ${item.artist}`}
+                style={{ minHeight: 76, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center' }}
+              >
+                {item.artwork ? (
+                  <Image
+                    source={{ uri: item.artwork }}
+                    accessibilityLabel={`${item.title} album artwork`}
+                    style={{ width: 54, height: 54, borderRadius: 10, backgroundColor: colors.separator }}
+                  />
+                ) : (
+                  <View style={{ width: 54, height: 54, borderRadius: 10, backgroundColor: isDark ? '#382027' : '#FCE9EC', alignItems: 'center', justifyContent: 'center' }}>
+                    <ThemedIonicons name="musical-note" size={21} color={colors.accent} />
+                  </View>
+                )}
+                <View style={{ flex: 1, minWidth: 0, marginLeft: 13 }}>
+                  <Text numberOfLines={1} style={{ color: colors.text, fontSize: 16, fontWeight: '700' }}>{item.title}</Text>
+                  <Text numberOfLines={1} style={{ color: colors.secondaryText, fontSize: 14, marginTop: 4 }}>
+                    {item.artist}{item.album ? ` · ${item.album}` : ''}
+                  </Text>
+                </View>
+                <ThemedIonicons name="chevron-forward" size={18} color={colors.secondaryText} />
+              </TouchableOpacity>
+            )}
+            renderSectionHeader={({ section }) => (
+              <Text style={{ color: colors.text, fontSize: 20, lineHeight: 26, fontWeight: '700', marginTop: 14, paddingHorizontal: 20 }}>
+                {section.title}
+              </Text>
+            )}
+            ListHeaderComponent={
+              <LrcLibraryHeader
+                search={search}
+                onChangeSearch={setSearch}
+                trackCount={availableTracks.length}
+              />
+            }
+            ListEmptyComponent={isLoadingTracks || apiInitializing ? (
+              <View style={{ paddingHorizontal: 20, paddingTop: 8 }}><TrackListSkeleton count={7} /></View>
+            ) : availableTracks.length === 0 ? (
+              <View style={{ paddingHorizontal: 32, paddingTop: 38, alignItems: 'center' }}>
+                <ThemedIonicons name="musical-notes-outline" size={34} color={colors.accent} />
+                <Text style={{ color: colors.text, fontSize: 17, fontWeight: '700', marginTop: 13 }}>No local MP3 tracks</Text>
+                <Text style={{ color: colors.secondaryText, fontSize: 14, lineHeight: 20, textAlign: 'center', marginTop: 7 }}>
+                  Add or download an MP3 to your library before synchronizing its lyrics.
+                </Text>
+              </View>
+            ) : (
+              <View style={{ paddingHorizontal: 24, paddingTop: 30, alignItems: 'center' }}>
+                <Text style={{ color: colors.secondaryText, fontSize: 14 }}>No tracks match “{search.trim()}”.</Text>
+              </View>
+            )}
+            ItemSeparatorComponent={() => <View style={{ height: 1, marginLeft: 87, marginRight: 20, backgroundColor: colors.separator }} />}
+            onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true })}
+            onScrollToIndexFailed={recoverLetterScroll}
+            scrollEventThrottle={16}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+            showsVerticalScrollIndicator={false}
+            stickySectionHeadersEnabled={false}
+            style={StyleSheet.absoluteFill}
+            contentContainerStyle={{ paddingTop: 58, paddingBottom: Math.max(insets.bottom, 20) + 20 }}
+            initialNumToRender={12}
+            maxToRenderPerBatch={12}
+            windowSize={7}
+          />
+
+          <Animated.View
+            pointerEvents="none"
+            style={{ position: 'absolute', top: -24, left: 0, right: 0, height: 170, zIndex: 15, elevation: 15, opacity: topFadeOpacity }}
+          >
+            <LinearGradient
+              colors={colors.scrollFade}
+              locations={[0, 0.32, 0.68, 1]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 0, y: 1 }}
+              style={StyleSheet.absoluteFill}
+            />
+          </Animated.View>
+
+          <Animated.View
+            pointerEvents="none"
+            style={{ position: 'absolute', top: 58, left: 0, right: 0, height: 46, zIndex: 16, elevation: 16, transform: [{ translateY: titleOffset }] }}
+          >
+            <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 20, backgroundColor: colors.background }}>
+              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78} style={{ color: colors.text, fontSize: 38, lineHeight: 46, fontWeight: '800' }}>
+                LRC Synchronizer
+              </Text>
+            </View>
+          </Animated.View>
+
+          {!keyboardVisible && availableTracks.length > 0 && windowHeight >= 620 ? (
+            <AlphabetIndex onSelectLetter={jumpToLetter} compactOnShortScreens />
+          ) : null}
+          <SongsHeader onBack={onBack} onToggleSort={() => undefined} showSortButton={false} showMoreButton={false} liquidGlass />
+        </View>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 };

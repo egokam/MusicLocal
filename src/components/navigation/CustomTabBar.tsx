@@ -136,7 +136,8 @@ export const CustomTabBar = ({ state, navigation }: BottomTabBarProps) => {
   const focusedRoute = state.routes[state.index];
   const focusedNestedRoute = focusedRoute?.state?.routes?.[focusedRoute.state.index ?? 0];
   const isLrcSynchronizerActive = focusedRoute?.name === 'Library'
-    && focusedNestedRoute?.name === 'LrcSynchronizer';
+    && (focusedNestedRoute?.name === 'LrcSynchronizer'
+      || focusedNestedRoute?.name === 'LrcSyncEditor');
   const isLibraryProfilePageActive = focusedRoute?.name === 'Library'
     && (
       focusedNestedRoute?.name === 'ProfileSettings'
