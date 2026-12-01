@@ -25,7 +25,7 @@ import { authClient, getTwoFactorSettings, updateTwoFactorSettings, type TwoFact
 import { OfflineMusicService, SPICY_LYRICS_CACHE_MAX_AGE_MS, type SpicyLyricsCacheEntry } from '../services/OfflineMusicService';
 import { DownloaderScreen } from './DownloaderScreen';
 import { LrcCheckerScreen } from './LrcCheckerScreen';
-import { LrcSynchronizerScreen } from './LrcSynchronizerScreen';
+import { LrcSynchronizerEditorScreen, LrcSynchronizerScreen } from './LrcSynchronizerScreen';
 import { PlaylistsScreen } from './PlaylistsScreen';
 import { SongsScreen } from './SongsScreen';
 import { AlbumsScreen } from './AlbumsScreen';
@@ -53,6 +53,7 @@ type LibraryStackParamList = {
   Downloader: undefined;
   LrcChecker: undefined;
   LrcSynchronizer: undefined;
+  LrcSyncEditor: { trackId: string };
 };
 
 const Stack = createNativeStackNavigator<LibraryStackParamList>();
@@ -3953,8 +3954,20 @@ const LrcCheckerRoute = ({
 const LrcSynchronizerRoute = ({
   navigation,
 }: NativeStackScreenProps<LibraryStackParamList, 'LrcSynchronizer'>) => (
-  <LrcSynchronizerScreen onBack={navigation.goBack} />
+  <LrcSynchronizerScreen
+    onBack={navigation.goBack}
+    onSelectTrack={(track) => navigation.push('LrcSyncEditor', { trackId: track.id })}
+  />
 );
+
+const LrcSyncEditorRoute = ({
+  navigation,
+  route,
+}: NativeStackScreenProps<LibraryStackParamList, 'LrcSyncEditor'>) => {
+  const { downloadedTracks } = usePlaybackActions();
+  const track = downloadedTracks.find((item) => item.id === route.params.trackId);
+  return <LrcSynchronizerEditorScreen onBack={navigation.goBack} track={track} />;
+};
 
 export const LibraryScreen = () => (
   <Stack.Navigator
@@ -3995,5 +4008,6 @@ export const LibraryScreen = () => (
     <Stack.Screen name="Downloader" component={DownloaderRoute} />
     <Stack.Screen name="LrcChecker" component={LrcCheckerRoute} />
     <Stack.Screen name="LrcSynchronizer" component={LrcSynchronizerRoute} />
+    <Stack.Screen name="LrcSyncEditor" component={LrcSyncEditorRoute} options={{ animation: 'slide_from_right', animationDuration: 280 }} />
   </Stack.Navigator>
 );
