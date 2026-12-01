@@ -910,7 +910,7 @@ const SettingsContent = ({
                 {'© 2026 Egokam. All rights reserved.\nEnjoy, don\'t try to make it commercial, contact admin for support.'}
               </Text>
               <Text style={{ color: colors.mutedText, fontSize: 11, textAlign: 'center', marginTop: 8 }}>
-                Version {Constants.expoConfig?.version ?? '3.0.1'}
+                Version {Constants.expoConfig?.version ?? '3.0.2'}
               </Text>
             </View>
         </>
